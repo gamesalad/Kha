@@ -119,6 +119,11 @@ class ImageShaderPainter {
 	static var structure: VertexStructure = null;
 	static inline var bufferSize: Int = 1500;
 	static inline var vertexSize: Int = 6;
+	// The vertex buffer is a ring: each flush draws only the quads written since the
+	// last one and the next batch is appended after them, across painter switches and
+	// frames, wrapping to 0 only when the buffer is full. Rewinding to 0 on every flush
+	// overwrote a range the GPU could still be reading, which tiled GPUs answer with a
+	// stall or a copy of the whole buffer per draw call.
 	static var bufferStart: Int;
 	static var bufferIndex: Int;
 	static var rectVertexBuffer: VertexBuffer;
@@ -135,8 +140,6 @@ class ImageShaderPainter {
 
 	public function new(g4: Graphics) {
 		this.g = g4;
-		bufferStart = 0;
-		bufferIndex = 0;
 		initShaders();
 		myPipeline = standardImagePipeline;
 		initBuffers();
@@ -167,6 +170,12 @@ class ImageShaderPainter {
 
 	function initBuffers(): Void {
 		if (rectVertexBuffer == null) {
+			// The write position is shared by every painter (one per Graphics2, and
+			// Kha makes a Graphics2 for each render target the first time it is drawn
+			// to), so it is set here, once, with the buffer: resetting it in the
+			// constructor would point the next draw at quads the lock does not cover.
+			bufferStart = 0;
+			bufferIndex = 0;
 			rectVertexBuffer = new VertexBuffer(bufferSize * 4, structure, Usage.DynamicUsage);
 			rectVertices = rectVertexBuffer.lock();
 
@@ -242,7 +251,7 @@ class ImageShaderPainter {
 		rectVertices.setUint8(baseIndex + 23 * 4 + 3, Std.int(a * 255));
 	}
 
-	function drawBuffer(end: Bool): Void {
+	function drawBuffer(): Void {
 		if (bufferIndex - bufferStart == 0) {
 			return;
 		}
@@ -262,25 +271,21 @@ class ImageShaderPainter {
 
 		g.setTexture(pipeline.textureLocation, null);
 
-		if (end || (bufferStart + bufferIndex + 1) * 4 >= bufferSize) {
-			bufferStart = 0;
+		if (bufferIndex + 1 >= bufferSize) {
 			bufferIndex = 0;
-			rectVertices = rectVertexBuffer.lock(0);
 		}
-		else {
-			bufferStart = bufferIndex;
-			rectVertices = rectVertexBuffer.lock(bufferStart * 4);
-		}
+		bufferStart = bufferIndex;
+		rectVertices = rectVertexBuffer.lock(bufferStart * 4);
 	}
 
 	public function setBilinearFilter(bilinear: Bool): Void {
-		drawBuffer(false);
+		drawBuffer();
 		lastTexture = null;
 		this.bilinear = bilinear;
 	}
 
 	public function setBilinearMipmapFilter(bilinear: Bool): Void {
-		drawBuffer(false);
+		drawBuffer();
 		lastTexture = null;
 		this.bilinearMipmaps = bilinear;
 	}
@@ -288,8 +293,8 @@ class ImageShaderPainter {
 	public inline function drawImage(img: kha.Image, bottomleftx: FastFloat, bottomlefty: FastFloat, topleftx: FastFloat, toplefty: FastFloat,
 			toprightx: FastFloat, toprighty: FastFloat, bottomrightx: FastFloat, bottomrighty: FastFloat, opacity: FastFloat, color: Color): Void {
 		var tex = img;
-		if (bufferStart + bufferIndex + 1 >= bufferSize || (lastTexture != null && tex != lastTexture))
-			drawBuffer(false);
+		if (bufferIndex + 1 >= bufferSize || (lastTexture != null && tex != lastTexture))
+			drawBuffer();
 
 		setRectColor(color.R, color.G, color.B, color.A * opacity);
 		setRectTexCoords(0, 0, tex.width / tex.realWidth, tex.height / tex.realHeight);
@@ -303,8 +308,8 @@ class ImageShaderPainter {
 			bottomlefty: FastFloat, topleftx: FastFloat, toplefty: FastFloat, toprightx: FastFloat, toprighty: FastFloat, bottomrightx: FastFloat,
 			bottomrighty: FastFloat, opacity: FastFloat, color: Color): Void {
 		var tex = img;
-		if (bufferStart + bufferIndex + 1 >= bufferSize || (lastTexture != null && tex != lastTexture))
-			drawBuffer(false);
+		if (bufferIndex + 1 >= bufferSize || (lastTexture != null && tex != lastTexture))
+			drawBuffer();
 
 		setRectTexCoords(sx / tex.realWidth, sy / tex.realHeight, (sx + sw) / tex.realWidth, (sy + sh) / tex.realHeight);
 		setRectColor(color.R, color.G, color.B, color.A * opacity);
@@ -317,8 +322,8 @@ class ImageShaderPainter {
 	public inline function drawImageScale(img: kha.Image, sx: FastFloat, sy: FastFloat, sw: FastFloat, sh: FastFloat, left: FastFloat, top: FastFloat,
 			right: FastFloat, bottom: FastFloat, opacity: FastFloat, color: Color): Void {
 		var tex = img;
-		if (bufferStart + bufferIndex + 1 >= bufferSize || (lastTexture != null && tex != lastTexture))
-			drawBuffer(false);
+		if (bufferIndex + 1 >= bufferSize || (lastTexture != null && tex != lastTexture))
+			drawBuffer();
 
 		setRectTexCoords(sx / tex.realWidth, sy / tex.realHeight, (sx + sw) / tex.realWidth, (sy + sh) / tex.realHeight);
 		setRectColor(color.R, color.G, color.B, opacity);
@@ -329,9 +334,7 @@ class ImageShaderPainter {
 	}
 
 	public function end(): Void {
-		if (bufferIndex > 0) {
-			drawBuffer(true);
-		}
+		drawBuffer();
 		lastTexture = null;
 	}
 }
@@ -342,13 +345,20 @@ class ColoredShaderPainter {
 	static var standardColorPipeline: PipelineCache = null;
 	static var structure: VertexStructure = null;
 
+	// The vertex buffer is a ring: each flush draws only the quads written since the
+	// last one and the next batch is appended after them, across painter switches and
+	// frames, wrapping to 0 only when the buffer is full. Rewinding to 0 on every flush
+	// overwrote a range the GPU could still be reading, which tiled GPUs answer with a
+	// stall or a copy of the whole buffer per draw call.
 	static inline var bufferSize: Int = 1000;
+	static var bufferStart: Int;
 	static var bufferIndex: Int;
 	static var rectVertexBuffer: VertexBuffer;
 	static var rectVertices: Float32Array;
 	static var indexBuffer: IndexBuffer;
 
 	static inline var triangleBufferSize: Int = 1000;
+	static var triangleBufferStart: Int;
 	static var triangleBufferIndex: Int;
 	static var triangleVertexBuffer: VertexBuffer;
 	static var triangleVertices: Float32Array;
@@ -361,8 +371,6 @@ class ColoredShaderPainter {
 
 	public function new(g4: Graphics) {
 		this.g = g4;
-		bufferIndex = 0;
-		triangleBufferIndex = 0;
 		initShaders();
 		myPipeline = standardColorPipeline;
 		initBuffers();
@@ -393,6 +401,12 @@ class ColoredShaderPainter {
 
 	function initBuffers(): Void {
 		if (rectVertexBuffer == null) {
+			// The write position is shared by every painter (one per Graphics2, and
+			// Kha makes a Graphics2 for each render target the first time it is drawn
+			// to), so it is set here, once, with the buffer: resetting it in the
+			// constructor would point the next draw at quads the lock does not cover.
+			bufferStart = 0;
+			bufferIndex = 0;
 			rectVertexBuffer = new VertexBuffer(bufferSize * 4, structure, Usage.DynamicUsage);
 			rectVertices = rectVertexBuffer.lock();
 
@@ -409,6 +423,8 @@ class ColoredShaderPainter {
 			indexBuffer.unlock();
 
 			triangleVertexBuffer = new VertexBuffer(triangleBufferSize * 3, structure, Usage.DynamicUsage);
+			triangleBufferStart = 0;
+			triangleBufferIndex = 0;
 			triangleVertices = triangleVertexBuffer.lock();
 
 			triangleIndexBuffer = new IndexBuffer(triangleBufferSize * 3, Usage.StaticUsage);
@@ -424,7 +440,7 @@ class ColoredShaderPainter {
 
 	public function setRectVertices(bottomleftx: Float, bottomlefty: Float, topleftx: Float, toplefty: Float, toprightx: Float, toprighty: Float,
 			bottomrightx: Float, bottomrighty: Float): Void {
-		var baseIndex: Int = bufferIndex * 4 * 4;
+		var baseIndex: Int = (bufferIndex - bufferStart) * 4 * 4;
 		rectVertices.set(baseIndex + 0, bottomleftx);
 		rectVertices.set(baseIndex + 1, bottomlefty);
 		rectVertices.set(baseIndex + 2, -5.0);
@@ -443,7 +459,7 @@ class ColoredShaderPainter {
 	}
 
 	public function setRectColors(opacity: FastFloat, color: Color): Void {
-		var baseIndex: Int = bufferIndex * 4 * 4 * 4;
+		var baseIndex: Int = (bufferIndex - bufferStart) * 4 * 4 * 4;
 
 		var a: FastFloat = opacity * color.A;
 		var r: FastFloat = a * color.R;
@@ -472,7 +488,7 @@ class ColoredShaderPainter {
 	}
 
 	function setTriVertices(x1: Float, y1: Float, x2: Float, y2: Float, x3: Float, y3: Float): Void {
-		var baseIndex: Int = triangleBufferIndex * 4 * 3;
+		var baseIndex: Int = (triangleBufferIndex - triangleBufferStart) * 4 * 3;
 
 		triangleVertices.set(baseIndex + 0, x1);
 		triangleVertices.set(baseIndex + 1, y1);
@@ -488,7 +504,7 @@ class ColoredShaderPainter {
 	}
 
 	function setTriColors(opacity: FastFloat, color: Color): Void {
-		var baseIndex: Int = triangleBufferIndex * 4 * 4 * 3;
+		var baseIndex: Int = (triangleBufferIndex - triangleBufferStart) * 4 * 4 * 3;
 
 		var a: FastFloat = opacity * color.A;
 		var r: FastFloat = a * color.R;
@@ -512,46 +528,52 @@ class ColoredShaderPainter {
 	}
 
 	function drawBuffer(trisDone: Bool): Void {
-		if (bufferIndex == 0) {
+		if (bufferIndex == bufferStart) {
 			return;
 		}
 
 		if (!trisDone)
 			endTris(true);
 
-		rectVertexBuffer.unlock(bufferIndex * 4);
+		rectVertexBuffer.unlock((bufferIndex - bufferStart) * 4);
 		var pipeline = myPipeline.get(null, Depth24Stencil8);
 		g.setPipeline(pipeline.pipeline);
 		g.setVertexBuffer(rectVertexBuffer);
 		g.setIndexBuffer(indexBuffer);
 		g.setMatrix(pipeline.projectionLocation, projectionMatrix);
 
-		g.drawIndexedVertices(0, bufferIndex * 2 * 3);
+		g.drawIndexedVertices(bufferStart * 2 * 3, (bufferIndex - bufferStart) * 2 * 3);
 
-		bufferIndex = 0;
-		rectVertices = rectVertexBuffer.lock();
+		if (bufferIndex + 1 >= bufferSize) {
+			bufferIndex = 0;
+		}
+		bufferStart = bufferIndex;
+		rectVertices = rectVertexBuffer.lock(bufferStart * 4);
 	}
 
 	function drawTriBuffer(rectsDone: Bool): Void {
 		if (!rectsDone)
 			endRects(true);
 
-		triangleVertexBuffer.unlock(triangleBufferIndex * 3);
+		triangleVertexBuffer.unlock((triangleBufferIndex - triangleBufferStart) * 3);
 		var pipeline = myPipeline.get(null, Depth24Stencil8);
 		g.setPipeline(pipeline.pipeline);
 		g.setVertexBuffer(triangleVertexBuffer);
 		g.setIndexBuffer(triangleIndexBuffer);
 		g.setMatrix(pipeline.projectionLocation, projectionMatrix);
 
-		g.drawIndexedVertices(0, triangleBufferIndex * 3);
+		g.drawIndexedVertices(triangleBufferStart * 3, (triangleBufferIndex - triangleBufferStart) * 3);
 
-		triangleBufferIndex = 0;
-		triangleVertices = triangleVertexBuffer.lock();
+		if (triangleBufferIndex + 1 >= triangleBufferSize) {
+			triangleBufferIndex = 0;
+		}
+		triangleBufferStart = triangleBufferIndex;
+		triangleVertices = triangleVertexBuffer.lock(triangleBufferStart * 3);
 	}
 
 	public function fillRect(opacity: FastFloat, color: Color, bottomleftx: Float, bottomlefty: Float, topleftx: Float, toplefty: Float, toprightx: Float,
 			toprighty: Float, bottomrightx: Float, bottomrighty: Float): Void {
-		if (triangleBufferIndex > 0)
+		if (triangleBufferIndex > triangleBufferStart)
 			drawTriBuffer(true); // Flush other buffer for right render order
 
 		if (bufferIndex + 1 >= bufferSize)
@@ -563,7 +585,7 @@ class ColoredShaderPainter {
 	}
 
 	public function fillTriangle(opacity: FastFloat, color: Color, x1: Float, y1: Float, x2: Float, y2: Float, x3: Float, y3: Float) {
-		if (bufferIndex > 0)
+		if (bufferIndex > bufferStart)
 			drawBuffer(true); // Flush other buffer for right render order
 
 		if (triangleBufferIndex + 1 >= triangleBufferSize)
@@ -575,12 +597,12 @@ class ColoredShaderPainter {
 	}
 
 	public inline function endTris(rectsDone: Bool): Void {
-		if (triangleBufferIndex > 0)
+		if (triangleBufferIndex > triangleBufferStart)
 			drawTriBuffer(rectsDone);
 	}
 
 	public inline function endRects(trisDone: Bool): Void {
-		if (bufferIndex > 0)
+		if (bufferIndex > bufferStart)
 			drawBuffer(trisDone);
 	}
 
@@ -595,7 +617,13 @@ class TextShaderPainter {
 
 	static var standardTextPipeline: PipelineCache = null;
 	static var structure: VertexStructure = null;
+	// The vertex buffer is a ring: each flush draws only the quads written since the
+	// last one and the next batch is appended after them, across painter switches and
+	// frames, wrapping to 0 only when the buffer is full. Rewinding to 0 on every flush
+	// overwrote a range the GPU could still be reading, which tiled GPUs answer with a
+	// stall or a copy of the whole buffer per draw call.
 	static inline var bufferSize: Int = 1000;
+	static var bufferStart: Int;
 	static var bufferIndex: Int;
 	static var rectVertexBuffer: VertexBuffer;
 	static var rectVertices: Float32Array;
@@ -615,7 +643,6 @@ class TextShaderPainter {
 
 	public function new(g4: Graphics) {
 		this.g = g4;
-		bufferIndex = 0;
 		initShaders();
 		myPipeline = standardTextPipeline;
 		initBuffers();
@@ -646,6 +673,12 @@ class TextShaderPainter {
 
 	function initBuffers(): Void {
 		if (rectVertexBuffer == null) {
+			// The write position is shared by every painter (one per Graphics2, and
+			// Kha makes a Graphics2 for each render target the first time it is drawn
+			// to), so it is set here, once, with the buffer: resetting it in the
+			// constructor would point the next draw at quads the lock does not cover.
+			bufferStart = 0;
+			bufferIndex = 0;
 			rectVertexBuffer = new VertexBuffer(bufferSize * 4, structure, Usage.DynamicUsage);
 			rectVertices = rectVertexBuffer.lock();
 
@@ -665,7 +698,7 @@ class TextShaderPainter {
 
 	function setRectVertices(bottomleftx: Float, bottomlefty: Float, topleftx: Float, toplefty: Float, toprightx: Float, toprighty: Float,
 			bottomrightx: Float, bottomrighty: Float): Void {
-		var baseIndex: Int = bufferIndex * 9 * 4;
+		var baseIndex: Int = (bufferIndex - bufferStart) * 9 * 4;
 		rectVertices.set(baseIndex + 0, bottomleftx);
 		rectVertices.set(baseIndex + 1, bottomlefty);
 		rectVertices.set(baseIndex + 2, -5.0);
@@ -684,7 +717,7 @@ class TextShaderPainter {
 	}
 
 	function setRectTexCoords(left: Float, top: Float, right: Float, bottom: Float): Void {
-		var baseIndex: Int = bufferIndex * 9 * 4;
+		var baseIndex: Int = (bufferIndex - bufferStart) * 9 * 4;
 		rectVertices.set(baseIndex + 3, left);
 		rectVertices.set(baseIndex + 4, bottom);
 
@@ -699,7 +732,7 @@ class TextShaderPainter {
 	}
 
 	function setRectColors(opacity: FastFloat, color: Color): Void {
-		var baseIndex: Int = bufferIndex * 9 * 4;
+		var baseIndex: Int = (bufferIndex - bufferStart) * 9 * 4;
 		var a: FastFloat = opacity * color.A;
 		rectVertices.set(baseIndex + 5, color.R);
 		rectVertices.set(baseIndex + 6, color.G);
@@ -723,11 +756,11 @@ class TextShaderPainter {
 	}
 
 	function drawBuffer(): Void {
-		if (bufferIndex == 0) {
+		if (bufferIndex == bufferStart) {
 			return;
 		}
 
-		rectVertexBuffer.unlock(bufferIndex * 4);
+		rectVertexBuffer.unlock((bufferIndex - bufferStart) * 4);
 		var pipeline = myPipeline.get(null, Depth24Stencil8);
 		g.setPipeline(pipeline.pipeline);
 		g.setVertexBuffer(rectVertexBuffer);
@@ -738,11 +771,14 @@ class TextShaderPainter {
 			bilinear ? TextureFilter.LinearFilter : TextureFilter.PointFilter, bilinear ? TextureFilter.LinearFilter : TextureFilter.PointFilter,
 			MipMapFilter.NoMipFilter);
 
-		g.drawIndexedVertices(0, bufferIndex * 2 * 3);
+		g.drawIndexedVertices(bufferStart * 2 * 3, (bufferIndex - bufferStart) * 2 * 3);
 
 		g.setTexture(pipeline.textureLocation, null);
-		bufferIndex = 0;
-		rectVertices = rectVertexBuffer.lock();
+		if (bufferIndex + 1 >= bufferSize) {
+			bufferIndex = 0;
+		}
+		bufferStart = bufferIndex;
+		rectVertices = rectVertexBuffer.lock(bufferStart * 4);
 	}
 
 	public function setBilinearFilter(bilinear: Bool): Void {
@@ -829,8 +865,7 @@ class TextShaderPainter {
 	}
 
 	public function end(): Void {
-		if (bufferIndex > 0)
-			drawBuffer();
+		drawBuffer();
 		lastTexture = null;
 	}
 }
