@@ -255,6 +255,11 @@ class ImageShaderPainter {
 		if (bufferIndex - bufferStart == 0) {
 			return;
 		}
+		#if gse_frame_stats
+		gse.util.G2Stats.imageDraws++;
+		gse.util.G2Stats.imageQuads += bufferIndex - bufferStart;
+		gse.util.G2Stats.uploadBytes += (bufferIndex - bufferStart) * 4 * structure.byteSize();
+		#end
 
 		rectVertexBuffer.unlock((bufferIndex - bufferStart) * 4);
 		var pipeline = myPipeline.get(null, Depth24Stencil8);
@@ -279,6 +284,9 @@ class ImageShaderPainter {
 	}
 
 	public function setBilinearFilter(bilinear: Bool): Void {
+		#if gse_frame_stats
+		if (bufferIndex > bufferStart) gse.util.G2Stats.filterSwitch++;
+		#end
 		drawBuffer();
 		lastTexture = null;
 		this.bilinear = bilinear;
@@ -293,8 +301,13 @@ class ImageShaderPainter {
 	public inline function drawImage(img: kha.Image, bottomleftx: FastFloat, bottomlefty: FastFloat, topleftx: FastFloat, toplefty: FastFloat,
 			toprightx: FastFloat, toprighty: FastFloat, bottomrightx: FastFloat, bottomrighty: FastFloat, opacity: FastFloat, color: Color): Void {
 		var tex = img;
-		if (bufferIndex + 1 >= bufferSize || (lastTexture != null && tex != lastTexture))
+		if (bufferIndex + 1 >= bufferSize || (lastTexture != null && tex != lastTexture)) {
+			#if gse_frame_stats
+			if (bufferIndex + 1 >= bufferSize) gse.util.G2Stats.bufferFull++;
+			else if (bufferIndex > bufferStart) gse.util.G2Stats.texSwitch++;
+			#end
 			drawBuffer();
+		}
 
 		setRectColor(color.R, color.G, color.B, color.A * opacity);
 		setRectTexCoords(0, 0, tex.width / tex.realWidth, tex.height / tex.realHeight);
@@ -308,8 +321,13 @@ class ImageShaderPainter {
 			bottomlefty: FastFloat, topleftx: FastFloat, toplefty: FastFloat, toprightx: FastFloat, toprighty: FastFloat, bottomrightx: FastFloat,
 			bottomrighty: FastFloat, opacity: FastFloat, color: Color): Void {
 		var tex = img;
-		if (bufferIndex + 1 >= bufferSize || (lastTexture != null && tex != lastTexture))
+		if (bufferIndex + 1 >= bufferSize || (lastTexture != null && tex != lastTexture)) {
+			#if gse_frame_stats
+			if (bufferIndex + 1 >= bufferSize) gse.util.G2Stats.bufferFull++;
+			else if (bufferIndex > bufferStart) gse.util.G2Stats.texSwitch++;
+			#end
 			drawBuffer();
+		}
 
 		setRectTexCoords(sx / tex.realWidth, sy / tex.realHeight, (sx + sw) / tex.realWidth, (sy + sh) / tex.realHeight);
 		setRectColor(color.R, color.G, color.B, color.A * opacity);
@@ -322,8 +340,13 @@ class ImageShaderPainter {
 	public inline function drawImageScale(img: kha.Image, sx: FastFloat, sy: FastFloat, sw: FastFloat, sh: FastFloat, left: FastFloat, top: FastFloat,
 			right: FastFloat, bottom: FastFloat, opacity: FastFloat, color: Color): Void {
 		var tex = img;
-		if (bufferIndex + 1 >= bufferSize || (lastTexture != null && tex != lastTexture))
+		if (bufferIndex + 1 >= bufferSize || (lastTexture != null && tex != lastTexture)) {
+			#if gse_frame_stats
+			if (bufferIndex + 1 >= bufferSize) gse.util.G2Stats.bufferFull++;
+			else if (bufferIndex > bufferStart) gse.util.G2Stats.texSwitch++;
+			#end
 			drawBuffer();
+		}
 
 		setRectTexCoords(sx / tex.realWidth, sy / tex.realHeight, (sx + sw) / tex.realWidth, (sy + sh) / tex.realHeight);
 		setRectColor(color.R, color.G, color.B, opacity);
@@ -334,6 +357,9 @@ class ImageShaderPainter {
 	}
 
 	public function end(): Void {
+		#if gse_frame_stats
+		if (bufferIndex > bufferStart) gse.util.G2Stats.endFlush++;
+		#end
 		drawBuffer();
 		lastTexture = null;
 	}
@@ -535,6 +561,10 @@ class ColoredShaderPainter {
 		if (!trisDone)
 			endTris(true);
 
+		#if gse_frame_stats
+		gse.util.G2Stats.coloredDraws++;
+		gse.util.G2Stats.uploadBytes += (bufferIndex - bufferStart) * 4 * 16;
+		#end
 		rectVertexBuffer.unlock((bufferIndex - bufferStart) * 4);
 		var pipeline = myPipeline.get(null, Depth24Stencil8);
 		g.setPipeline(pipeline.pipeline);
@@ -555,6 +585,9 @@ class ColoredShaderPainter {
 		if (!rectsDone)
 			endRects(true);
 
+		#if gse_frame_stats
+		gse.util.G2Stats.coloredDraws++;
+		#end
 		triangleVertexBuffer.unlock((triangleBufferIndex - triangleBufferStart) * 3);
 		var pipeline = myPipeline.get(null, Depth24Stencil8);
 		g.setPipeline(pipeline.pipeline);
@@ -759,6 +792,9 @@ class TextShaderPainter {
 		if (bufferIndex == bufferStart) {
 			return;
 		}
+		#if gse_frame_stats
+		gse.util.G2Stats.textDraws++;
+		#end
 
 		rectVertexBuffer.unlock((bufferIndex - bufferStart) * 4);
 		var pipeline = myPipeline.get(null, Depth24Stencil8);
